@@ -3,13 +3,16 @@ package positions
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/TheJCN/Avito-Course/internal/model"
@@ -129,7 +132,7 @@ func (p *Pool) enqueue(ctx context.Context, value model.StaleTrip) EnqueueResult
 		return EnqueueQueued
 	default:
 		delete(p.pending, value.ID)
-		p.logger.Warn("position request queue is full", "trip_id", value.ID)
+		p.logger.WarnContext(ctx, "position request queue is full", "trip_id", value.ID)
 		if p.metrics != nil {
 			p.metrics.PositionRequestDropped(ctx)
 		}
@@ -230,33 +233,46 @@ func (p *Pool) worker(ctx context.Context) {
 		if !p.isCurrent(current) {
 			continue
 		}
-		spanOptions := make([]trace.SpanStartOption, 0, 1)
-		if current.link.SpanContext.IsValid() {
-			spanOptions = append(spanOptions, trace.WithLinks(current.link))
-		}
-		workerCtx, span := p.tracer.Start(ctx, "positions.worker", spanOptions...)
-		active := p.active.Add(1)
-		if p.metrics != nil {
-			p.metrics.PositionWorkersActive(workerCtx, active)
-		}
-		startedAt := time.Now()
-		requestCtx, cancel := context.WithTimeout(workerCtx, p.config.RequestTimeout)
-		err := p.push.RequestPosition(requestCtx, current.trip.DriverID, current.trip.ID)
-		cancel()
-		result := "success"
-		if err != nil {
+		p.process(ctx, current)
+	}
+}
+
+func (p *Pool) process(ctx context.Context, current task) {
+	defer p.complete(current)
+	spanOptions := make([]trace.SpanStartOption, 0, 1)
+	if current.link.SpanContext.IsValid() {
+		spanOptions = append(spanOptions, trace.WithLinks(current.link))
+	}
+	workerCtx, span := p.tracer.Start(ctx, "positions.worker", spanOptions...)
+	defer span.End()
+
+	startedAt := time.Now()
+	active := p.active.Add(1)
+	result := "success"
+	defer func() {
+		active := p.active.Add(-1)
+		if recovered := recover(); recovered != nil {
 			result = "error"
+			err := fmt.Errorf("position worker panic: %v", recovered)
 			span.RecordError(err)
-			p.logger.WarnContext(workerCtx, "push service request failed", "trip_id", current.trip.ID, "error", err)
+			span.SetStatus(codes.Error, "position worker panicked")
+			p.logger.ErrorContext(workerCtx, "position worker panicked", "trip_id", current.trip.ID, "error", err, "stack", string(debug.Stack()))
 		}
 		if p.metrics != nil {
 			p.metrics.PositionRequest(workerCtx, result, time.Since(startedAt))
-			p.metrics.PositionWorkersActive(workerCtx, p.active.Add(-1))
-		} else {
-			p.active.Add(-1)
+			p.metrics.PositionWorkersActive(workerCtx, active)
 		}
-		p.complete(current)
-		span.End()
+	}()
+	if p.metrics != nil {
+		p.metrics.PositionWorkersActive(workerCtx, active)
+	}
+
+	requestCtx, cancel := context.WithTimeout(workerCtx, p.config.RequestTimeout)
+	defer cancel()
+	if err := p.push.RequestPosition(requestCtx, current.trip.DriverID, current.trip.ID); err != nil {
+		result = "error"
+		span.RecordError(err)
+		p.logger.WarnContext(workerCtx, "push service request failed", "trip_id", current.trip.ID, "error", err)
 	}
 }
 

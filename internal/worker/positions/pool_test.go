@@ -1,7 +1,9 @@
 package positions
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -10,7 +12,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 
+	"github.com/TheJCN/Avito-Course/internal/infra/telemetry"
 	"github.com/TheJCN/Avito-Course/internal/model"
 )
 
@@ -63,6 +68,24 @@ func TestEnqueueDeduplicatesAndDropsWhenFull(t *testing.T) {
 	if result := pool.Enqueue(second); result != EnqueueDropped {
 		t.Fatalf("full queue enqueue = %s", result)
 	}
+}
+
+func TestEnqueueLogsScanTraceWhenFull(t *testing.T) {
+	var output bytes.Buffer
+	pool := newTestPool(t, Config{StaleAfter: time.Second, RequestTimeout: time.Second, Workers: 1, QueueSize: 1}, &repositoryStub{}, gatewayFunc(func(context.Context, uuid.UUID, uuid.UUID) error { return nil }), newFakeTicker())
+	pool.logger = telemetry.WithTraceContext(slog.New(slog.NewJSONHandler(&output, nil)))
+	provider := sdktrace.NewTracerProvider()
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	ctx, span := provider.Tracer("test").Start(context.Background(), "positions.scan")
+	defer span.End()
+
+	if got := pool.enqueue(ctx, model.StaleTrip{ID: uuid.New()}); got != EnqueueQueued {
+		t.Fatalf("first enqueue = %s", got)
+	}
+	if got := pool.enqueue(ctx, model.StaleTrip{ID: uuid.New()}); got != EnqueueDropped {
+		t.Fatalf("full queue enqueue = %s", got)
+	}
+	requireLogSpan(t, &output, "position request queue is full", span.SpanContext())
 }
 
 func TestCancelAndRequeueSkipsOldGeneration(t *testing.T) {
@@ -197,6 +220,60 @@ func TestPushErrorDoesNotStopWorker(t *testing.T) {
 		}
 	}
 	drainPool(t, pool)
+}
+
+func TestPushPanicDoesNotStopWorker(t *testing.T) {
+	var output bytes.Buffer
+	var failedSpan trace.SpanContext
+	var failedRequest context.Context
+	var failedRequestErr error
+	var processed uuid.UUID
+	first := model.StaleTrip{ID: uuid.New(), DriverID: uuid.New()}
+	second := model.StaleTrip{ID: uuid.New(), DriverID: uuid.New()}
+	gateway := gatewayFunc(func(ctx context.Context, _, tripID uuid.UUID) error {
+		if tripID == first.ID {
+			failedSpan = trace.SpanContextFromContext(ctx)
+			failedRequest = ctx
+			panic("push gateway panicked")
+		}
+		failedRequestErr = failedRequest.Err()
+		processed = tripID
+		return nil
+	})
+	pool := newTestPool(t, Config{StaleAfter: time.Second, RequestTimeout: time.Minute, Workers: 1, QueueSize: 2}, &repositoryStub{}, gateway, newFakeTicker())
+	pool.logger = telemetry.WithTraceContext(slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelError})))
+	provider := sdktrace.NewTracerProvider()
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	pool.tracer = provider.Tracer("test")
+	pool.Enqueue(first)
+	pool.Enqueue(second)
+	if err := pool.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	drainPool(t, pool)
+
+	if processed != second.ID || len(pool.pending) != 0 || pool.active.Load() != 0 {
+		t.Fatalf("worker did not drain after panic: processed=%s, pending=%d, active=%d", processed, len(pool.pending), pool.active.Load())
+	}
+	if !errors.Is(failedRequestErr, context.Canceled) {
+		t.Fatal("panicking task's request context was not canceled")
+	}
+	requireLogSpan(t, &output, "position worker panicked", failedSpan)
+}
+
+func requireLogSpan(t *testing.T, output *bytes.Buffer, message string, span trace.SpanContext) {
+	t.Helper()
+	var record struct {
+		Message string `json:"msg"`
+		TraceID string `json:"trace_id"`
+		SpanID  string `json:"span_id"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &record); err != nil {
+		t.Fatalf("decode log: %v", err)
+	}
+	if !span.IsValid() || record.Message != message || record.TraceID != span.TraceID().String() || record.SpanID != span.SpanID().String() {
+		t.Fatalf("log = %+v, want message %q, trace_id %s, span_id %s", record, message, span.TraceID(), span.SpanID())
+	}
 }
 
 func TestDrainTimeoutCancelsActiveRequest(t *testing.T) {
