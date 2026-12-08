@@ -28,7 +28,7 @@ func (r *Repository) Create(ctx context.Context, value positiondomain.Position) 
 	defer cancel()
 
 	row := r.executor(ctx).QueryRow(ctx, `
-		INSERT INTO trip_positions (trip_id, latitude, longitude, recorded_at)
+		INSE INTO trip_positions (trip_id, latitude, longitude, recorded_at)
 		VALUES ($1, $2, $3, $4)
 		RETURNING id, trip_id, latitude, longitude, recorded_at, created_at`,
 		value.TripID, value.Latitude, value.Longitude, value.RecordedAt,
