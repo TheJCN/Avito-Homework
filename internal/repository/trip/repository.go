@@ -275,7 +275,7 @@ func (r *Repository) updateError(ctx context.Context, id uuid.UUID) error {
 }
 
 func selectTrips() sq.SelectBuilder {
-	return sq.Select("id", "user_id", "driver_id", "start_latitude", "start_longitude", "end_latitude", "end_longitude", "price", "status", "started_at", "finished_at", "created_at", "updated_at").
+	return sq.Select("id", "user_id", "driver_id", "start_latitude", "start_longitude", "end_latitude", "end_longitude", "price", "status", "started_at", "finished_at", "created_at", "updated_at", "last_position_at").
 		From("trips").
 		PlaceholderFormat(sq.Dollar)
 }
@@ -298,6 +298,7 @@ func scanTrip(row scanner) (trip.Trip, error) {
 	var finishedAt *time.Time
 	var createdAt time.Time
 	var updatedAt time.Time
+	var lastPositionAt *time.Time
 
 	err := row.Scan(
 		&id,
@@ -313,6 +314,7 @@ func scanTrip(row scanner) (trip.Trip, error) {
 		&finishedAt,
 		&createdAt,
 		&updatedAt,
+		&lastPositionAt,
 	)
 	if err != nil {
 		return trip.Trip{}, err
@@ -332,7 +334,7 @@ func scanTrip(row scanner) (trip.Trip, error) {
 		finishedAt,
 		createdAt,
 		updatedAt,
-	), nil
+	).WithLastPositionAt(lastPositionAt), nil
 }
 
 func writeError(operation string, err error) error {

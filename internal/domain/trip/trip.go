@@ -24,6 +24,7 @@ type Trip struct {
 	status         string
 	startedAt      time.Time
 	finishedAt     *time.Time
+	lastPositionAt *time.Time
 	createdAt      time.Time
 	updatedAt      time.Time
 }
@@ -150,3 +151,10 @@ func copyTime(value *time.Time) *time.Time {
 	copy := *value
 	return &copy
 }
+
+func (t Trip) WithLastPositionAt(value *time.Time) Trip {
+	t.lastPositionAt = copyTime(value)
+	return t
+}
+
+func (t Trip) LastPositionAt() *time.Time { return copyTime(t.lastPositionAt) }

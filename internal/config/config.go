@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
 type Config struct {
 	HTTPAddress            string
+	GRPCAddress            string
 	DatabaseURL            string
 	DatabaseMaxConns       int32
 	DatabaseMinConns       int32
@@ -26,8 +28,9 @@ type Config struct {
 	PositionCheckInterval  time.Duration
 	PositionWorkers        int32
 	PositionQueueSize      int32
-	PushHTTPURL            string
+	PushGRPCAddress        string
 	PushRequestTimeout     time.Duration
+	Kafka                  Kafka
 }
 
 func Read() (Config, error) {
@@ -35,6 +38,9 @@ func Read() (Config, error) {
 	var err error
 
 	if cfg.HTTPAddress, err = required("HTTP_ADDR"); err != nil {
+		return cfg, err
+	}
+	if cfg.GRPCAddress, err = required("GRPC_ADDR"); err != nil {
 		return cfg, err
 	}
 	if cfg.DatabaseURL, err = required("DATABASE_URL"); err != nil {
@@ -88,14 +94,15 @@ func Read() (Config, error) {
 	if cfg.PositionQueueSize, err = integer("POSITION_QUEUE_SIZE"); err != nil || cfg.PositionQueueSize < 1 {
 		return cfg, errors.New("POSITION_QUEUE_SIZE must be positive")
 	}
-	if cfg.PushHTTPURL, err = required("PUSH_HTTP_URL"); err != nil {
+	if cfg.PushGRPCAddress, err = required("PUSH_GRPC_ADDR"); err != nil {
 		return cfg, err
 	}
 	if cfg.PushRequestTimeout, err = duration("PUSH_REQUEST_TIMEOUT"); err != nil {
 		return cfg, err
 	}
 
-	return cfg, nil
+	cfg.Kafka, err = readKafka()
+	return cfg, err
 }
 
 func required(name string) (string, error) {
@@ -133,4 +140,47 @@ func duration(name string) (time.Duration, error) {
 	}
 
 	return result, nil
+}
+
+type Kafka struct {
+	Brokers  []string
+	Events   string
+	Commands string
+	DLQ      string
+	Group    string
+	Timeout  time.Duration
+}
+
+func readKafka() (Kafka, error) {
+	var cfg Kafka
+	brokers, err := required("BROKER_BROKERS")
+	if err != nil {
+		return cfg, err
+	}
+	for broker := range strings.SplitSeq(brokers, ",") {
+		broker = strings.TrimSpace(broker)
+		if broker == "" {
+			return cfg, errors.New("BROKER_BROKERS contains an empty address")
+		}
+		cfg.Brokers = append(cfg.Brokers, broker)
+	}
+	for _, entry := range []struct {
+		name   string
+		target *string
+	}{
+		{"TRIP_EVENTS_TOPIC", &cfg.Events},
+		{"TRIP_COMMANDS_TOPIC", &cfg.Commands},
+		{"TRIP_COMMANDS_DLQ_TOPIC", &cfg.DLQ},
+		{"CONSUMER_GROUP", &cfg.Group},
+	} {
+		*entry.target, err = required(entry.name)
+		if err != nil {
+			return cfg, err
+		}
+	}
+	if cfg.Events == cfg.Commands || cfg.Events == cfg.DLQ || cfg.Commands == cfg.DLQ {
+		return cfg, errors.New("Kafka topics must be distinct")
+	}
+	cfg.Timeout, err = duration("KAFKA_IO_TIMEOUT")
+	return cfg, err
 }
