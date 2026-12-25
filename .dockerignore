@@ -1,0 +1,11 @@
+.git
+.idea
+.env
+.tripgo
+bin
+coverage
+**/*_test.go
+img.png
+images/
+.DS_Store
+.playwright-cli/

@@ -57,7 +57,9 @@ func (r *Repository) ReserveIdempotencyKey(ctx context.Context, key uuid.UUID, r
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 
-	result, err := r.executor(ctx).Exec(ctx, `INSERT INTO idempotency_keys (key, request_hash, expires_at) VALUES ($1, $2, $3) ON CONFLICT (key) DO NOTHING`, key, requestHash, expiresAt)
+	result, err := r.executor(ctx).Exec(ctx, `INSERT INTO idempotency_keys (key, request_hash, expires_at) VALUES ($1, $2, $3) ON CONFLICT (key) DO UPDATE
+		SET request_hash = EXCLUDED.request_hash, expires_at = EXCLUDED.expires_at, trip_id = NULL
+		WHERE idempotency_keys.expires_at <= now()`, key, requestHash, expiresAt)
 	if err != nil {
 		return nil, fmt.Errorf("reserve idempotency key: %w", err)
 	}

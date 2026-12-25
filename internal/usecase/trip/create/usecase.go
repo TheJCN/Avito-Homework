@@ -10,17 +10,22 @@ import (
 )
 
 type Usecase struct {
-	repository  tripRepository
-	transaction transactionManager
-	metrics     metrics
+	repository        tripRepository
+	transaction       transactionManager
+	metrics           metrics
+	idempotencyKeyTTL time.Duration
 }
 
 func New(repository tripRepository, transaction transactionManager, values ...metrics) *Usecase {
+	return NewWithTTL(repository, transaction, 24*time.Hour, values...)
+}
+
+func NewWithTTL(repository tripRepository, transaction transactionManager, ttl time.Duration, values ...metrics) *Usecase {
 	var metric metrics
 	if len(values) > 0 {
 		metric = values[0]
 	}
-	return &Usecase{repository: repository, transaction: transaction, metrics: metric}
+	return &Usecase{repository: repository, transaction: transaction, metrics: metric, idempotencyKeyTTL: ttl}
 }
 
 func (u *Usecase) Execute(ctx context.Context, input model.CreateTrip) (model.CreateTripResult, error) {
@@ -42,7 +47,7 @@ func (u *Usecase) Execute(ctx context.Context, input model.CreateTrip) (model.Cr
 	replayed := false
 	err := u.transaction.Do(ctx, func(ctx context.Context) error {
 		if input.IdempotencyKey != nil {
-			existingID, err := u.repository.ReserveIdempotencyKey(ctx, *input.IdempotencyKey, input.RequestHash, time.Now().UTC().Add(24*time.Hour))
+			existingID, err := u.repository.ReserveIdempotencyKey(ctx, *input.IdempotencyKey, input.RequestHash, time.Now().UTC().Add(u.idempotencyKeyTTL))
 			if err != nil {
 				return err
 			}

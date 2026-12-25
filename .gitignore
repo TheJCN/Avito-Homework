@@ -2,3 +2,6 @@
 .tripgo/
 /bin/
 .idea/
+.DS_Store
+.playwright-cli/
+coverage.out

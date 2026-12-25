@@ -244,7 +244,7 @@ func newServer(ctx context.Context, cfg config.Config, logger *slog.Logger, metr
 		closePushClient(pushClient, logger)
 		return transports{}, nil, nil, nil, fmt.Errorf("create position workers: %w", err)
 	}
-	create := createusecase.New(repository, transactionManager, metrics)
+	create := createusecase.NewWithTTL(repository, transactionManager, cfg.IdempotencyKeyTTL, metrics)
 	get := getusecase.New(repository)
 	finish := finishusecase.WithPublisher(finishusecase.New(repository, transactionManager, metrics), producer)
 	consumer, err := kafka.NewConsumer(kafka.Settings(cfg.Kafka), tripcommands.New(transactionManager, commands.Inbox{}, create), producer, logger)

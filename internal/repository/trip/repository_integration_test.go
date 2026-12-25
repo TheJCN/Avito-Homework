@@ -214,3 +214,40 @@ func TestRepositoryFindStaleUsesIndex(t *testing.T) {
 	}
 	t.Logf("stale query plan:\n%s", plan)
 }
+
+func TestRepositoryReusesExpiredIdempotencyKey(t *testing.T) {
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	repo := repository.New(pool, time.Second)
+	tx := transaction.New(pool, time.Second)
+	key := uuid.New()
+	defer func() { _, _ = pool.Exec(ctx, "DELETE FROM idempotency_keys WHERE key = $1", key) }()
+	_, err = pool.Exec(ctx, "INSERT INTO idempotency_keys (key, request_hash, expires_at) VALUES ($1, $2, $3)", key, []byte("old"), time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Do(ctx, func(ctx context.Context) error {
+		id, err := repo.ReserveIdempotencyKey(ctx, key, []byte("new"), time.Now().Add(time.Hour))
+		if err != nil {
+			return err
+		}
+		if id != nil {
+			return errors.New("expired key must be reserved again")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var hash []byte
+	if err := pool.QueryRow(ctx, "SELECT request_hash FROM idempotency_keys WHERE key = $1", key).Scan(&hash); err != nil || string(hash) != "new" {
+		t.Fatalf("unexpected stored hash %q: %v", hash, err)
+	}
+}

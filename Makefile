@@ -28,13 +28,13 @@ lint:
 environment:
 	$(TRIPGOCTL) cluster start
 	$(TRIPGOCTL) environment start
-	@for name in GRPC_ADDR KAFKA_IO_TIMEOUT TRIP_EVENTS_TOPIC TRIP_COMMANDS_TOPIC TRIP_COMMANDS_DLQ_TOPIC CONSUMER_GROUP HTTP_READ_TIMEOUT HTTP_READ_HEADER_TIMEOUT HTTP_WRITE_TIMEOUT HTTP_IDLE_TIMEOUT; do \
+	@for name in GRPC_ADDR KAFKA_IO_TIMEOUT TRIP_EVENTS_TOPIC TRIP_COMMANDS_TOPIC TRIP_COMMANDS_DLQ_TOPIC CONSUMER_GROUP HTTP_READ_TIMEOUT HTTP_READ_HEADER_TIMEOUT HTTP_WRITE_TIMEOUT HTTP_IDLE_TIMEOUT IDEMPOTENCY_KEY_TTL; do \
 		grep -q "^$$name=" .env || grep "^$$name=" .env.example >> .env; \
 	done
 	$(TRIPGOCTL) connect
 run:
 	@test -f .env || { echo 'Файл .env не найден. Сначала выполните make environment.'; exit 1; }
-	@for name in GRPC_ADDR KAFKA_IO_TIMEOUT TRIP_EVENTS_TOPIC TRIP_COMMANDS_TOPIC TRIP_COMMANDS_DLQ_TOPIC CONSUMER_GROUP HTTP_READ_TIMEOUT HTTP_READ_HEADER_TIMEOUT HTTP_WRITE_TIMEOUT HTTP_IDLE_TIMEOUT; do \
+	@for name in GRPC_ADDR KAFKA_IO_TIMEOUT TRIP_EVENTS_TOPIC TRIP_COMMANDS_TOPIC TRIP_COMMANDS_DLQ_TOPIC CONSUMER_GROUP HTTP_READ_TIMEOUT HTTP_READ_HEADER_TIMEOUT HTTP_WRITE_TIMEOUT HTTP_IDLE_TIMEOUT IDEMPOTENCY_KEY_TTL; do \
 		grep -q "^$$name=" .env || grep "^$$name=" .env.example >> .env; \
 	done
 	@mkdir -p bin
@@ -42,7 +42,7 @@ run:
 	@set -a; . ./.env; exec ./bin/trip-service
 migrate:
 	@test -f .env || { echo 'Файл .env не найден. Сначала выполните make environment.'; exit 1; }
-	@for name in GRPC_ADDR KAFKA_IO_TIMEOUT TRIP_EVENTS_TOPIC TRIP_COMMANDS_TOPIC TRIP_COMMANDS_DLQ_TOPIC CONSUMER_GROUP HTTP_READ_TIMEOUT HTTP_READ_HEADER_TIMEOUT HTTP_WRITE_TIMEOUT HTTP_IDLE_TIMEOUT; do \
+	@for name in GRPC_ADDR KAFKA_IO_TIMEOUT TRIP_EVENTS_TOPIC TRIP_COMMANDS_TOPIC TRIP_COMMANDS_DLQ_TOPIC CONSUMER_GROUP HTTP_READ_TIMEOUT HTTP_READ_HEADER_TIMEOUT HTTP_WRITE_TIMEOUT HTTP_IDLE_TIMEOUT IDEMPOTENCY_KEY_TTL; do \
 		grep -q "^$$name=" .env || grep "^$$name=" .env.example >> .env; \
 	done
 	@set -a; . ./.env; GOFLAGS='-tags=no_mysql,no_mssql,no_clickhouse,no_sqlite3,no_ydb,no_libsql,no_vertica' $(GO) tool goose -dir migrations postgres "$$DATABASE_URL" up

@@ -134,3 +134,29 @@ func TestExecuteDoesNotRecordMetricForReplay(t *testing.T) {
 func runTransaction(ctx context.Context, fn func(context.Context) error) error {
 	return fn(ctx)
 }
+
+func TestExecuteUsesConfiguredIdempotencyTTL(t *testing.T) {
+	controller := gomock.NewController(t)
+	repository := NewMocktripRepository(controller)
+	transaction := NewMocktransactionManager(controller)
+	key := uuid.New()
+	existing := trip.New(uuid.New(), uuid.New(), 1, 2, 3, 4, 500, time.Now().UTC())
+	ttl := 2 * time.Hour
+	before := time.Now().UTC().Add(ttl)
+	transaction.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(runTransaction)
+	repository.EXPECT().ReserveIdempotencyKey(gomock.Any(), key, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, _ []byte, expiresAt time.Time) (*uuid.UUID, error) {
+			if expiresAt.Before(before) || expiresAt.After(time.Now().UTC().Add(ttl)) {
+				t.Fatalf("unexpected expiry: %v", expiresAt)
+			}
+			id := existing.ID()
+			return &id, nil
+		})
+	repository.EXPECT().FindByID(gomock.Any(), existing.ID()).Return(existing, nil)
+	_, err := NewWithTTL(repository, transaction, ttl).Execute(context.Background(), model.CreateTrip{
+		UserID: uuid.New(), DriverID: uuid.New(), IdempotencyKey: &key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

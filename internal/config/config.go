@@ -18,6 +18,7 @@ type Config struct {
 	DatabaseConnectTimeout time.Duration
 	DatabaseQueryTimeout   time.Duration
 	DatabaseMaxLifetime    time.Duration
+	IdempotencyKeyTTL      time.Duration
 	ShutdownTimeout        time.Duration
 	HTTPReadTimeout        time.Duration
 	HTTPReadHeaderTimeout  time.Duration
@@ -101,6 +102,12 @@ func Read() (Config, error) {
 		return cfg, err
 	}
 
+	cfg.IdempotencyKeyTTL = 24 * time.Hour
+	if os.Getenv("IDEMPOTENCY_KEY_TTL") != "" {
+		if cfg.IdempotencyKeyTTL, err = duration("IDEMPOTENCY_KEY_TTL"); err != nil {
+			return cfg, err
+		}
+	}
 	cfg.Kafka, err = readKafka()
 	return cfg, err
 }
