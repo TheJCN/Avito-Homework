@@ -1,187 +1,210 @@
-# Разработка микросервисов на Go
+# TripGo — сервис управления поездками
 
-Материалы курса: лабораторные работы и лекции.
+Учебный проект курса **«Микросервисы на Go» (Авито × УрФУ)**. Итоговая версия объединяет четыре лабораторные работы: от HTTP API и PostgreSQL до двух транспортов, фоновой обработки координат и событийного взаимодействия.
 
-| Что | Где |
-|---|---|
-| Лабораторные работы, документация, контракты | [`homework/`](homework/) |
-| Слайды и записи занятий | [`lectures-and-practice/`](lectures-and-practice/) |
+![Go](https://img.shields.io/badge/Go-1.27.1-00ADD8?logo=go&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgx-4169E1?logo=postgresql&logoColor=white)
+![gRPC](https://img.shields.io/badge/gRPC-Protobuf-244C5A)
+![Kafka](https://img.shields.io/badge/Kafka-Redpanda-231F20?logo=apachekafka&logoColor=white)
+![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-Grafana-F46800?logo=grafana&logoColor=white)
 
-## С чего начать
+## Возможности
 
-1. [`homework/README.md`](homework/README.md) — какой сервис строим, дорожная
-   карта по работам, стек и правила игры.
-2. [`homework/docs/getting-started.md`](homework/docs/getting-started.md) — что
-   сделать до первой работы: завести репозиторий, поднять окружение, поставить
-   инструменты.
-3. [`course-go-autumn-2026/template`](https://github.com/course-go-autumn-2026/template)
-   — форкаете себе, там и работаете.
+- Создание, получение и завершение поездки по REST и gRPC.
+- Атомарное сохранение поездки и истории её статусов в PostgreSQL; один водитель не может иметь две активные поездки.
+- Идемпотентность создания через HTTP-заголовок `Idempotency-Key`.
+- Сохранение GPS-координат и чтение маршрута по времени; gRPC поддерживает фильтры from/to/limit.
+- Фоновый запрос координат устаревших поездок через ограниченную очередь и пул воркеров; Push Service по gRPC.
+- Публикация `trip.completed`, обработка команд Kafka с дедупликацией, DLQ для необрабатываемых записей.
+- Метрики, трейсы, структурированные логи; Grafana и Jaeger.
 
-Все пять работ делаются в одном репозитории, каждая следующая продолжает
-предыдущую.
+## Архитектура
 
-## Что где искать дальше
+```mermaid
+flowchart LR
+    Client[Клиент] --> HTTP[HTTP API / chi]
+    Client --> RPC[gRPC API]
+    HTTP --> UC[Use cases]
+    RPC --> UC
+    Broker[(Kafka / Redpanda)] --> Consumer[Consumer команд]
+    Consumer --> UC
+    UC --> Domain[Домен поездки]
+    UC --> Repo[Репозитории / транзакции]
+    Repo --> DB[(PostgreSQL)]
+    UC --> Producer[Producer событий]
+    Producer --> Broker
+    Consumer --> DLQ[DLQ]
+    DB --> Scanner[Сканер]
+    Scanner --> Q[Ограниченная очередь]
+    Q --> Workers[Worker pool]
+    Workers --> Push[Push Service / gRPC]
+    UC -. телеметрия .-> OTel[OpenTelemetry Collector]
+    Workers -.-> OTel
+    Producer -.-> OTel
+    Consumer -.-> OTel
+    OTel --> Prom[Prometheus]
+    OTel --> Jaeger[Jaeger]
+    Prom --> Grafana[Grafana]
+```
 
-| Вопрос | Файл |
-|---|---|
-| Как оценивают, как проходит защита, что со сроками | [`homework/docs/grading.md`](homework/docs/grading.md) |
-| Что за домен, откуда взялись поездки и координаты | [`homework/docs/domain.md`](homework/docs/domain.md) |
-| Какие требования действуют во всех работах | [`homework/docs/conventions.md`](homework/docs/conventions.md) |
-| Как поднять окружение и откуда брать адреса | [`homework/docs/environment.md`](homework/docs/environment.md) |
-| Какие ручки, события и таблицы зафиксированы | [`homework/contracts/`](homework/contracts/) |
+REST, gRPC и потребитель событий используют общие бизнес-сценарии. Протоколы и инфраструктурные детали остаются на внешних слоях. Подробнее: [эволюция архитектуры](docs/ARCHITECTURE.md).
 
-## Вторая лабораторная
+## Стек
 
-Ветка `lr2` содержит сервис поездок с разделением на слои, тестами и
-OpenTelemetry. Окружение, генерация кода и все проверки запускаются из корня
-репозитория. Подробная инструкция: [DEVELOPMENT.md](DEVELOPMENT.md).
+| Область | Технологии |
+| --- | --- |
+| Язык и сборка | Go 1.27.1+, Go Modules, Make |
+| HTTP | net/http, chi, OpenAPI, oapi-codegen |
+| Хранение | PostgreSQL, pgxpool, squirrel, goose |
+| RPC и события | gRPC, protobuf, franz-go, Kafka-совместимый Redpanda |
+| Наблюдаемость | OpenTelemetry, otelpgx, Prometheus, Jaeger, Grafana, slog |
+| Качество | go test, gomock, httptest, race detector, goleak, golangci-lint |
+| Окружение | Docker, tripgoctl, environment.toml; multi-stage Dockerfile |
 
-## Архитектура сервиса
+## Быстрый запуск
 
-Сервис разделён на слои: `internal/domain` содержит правила поездки и ошибки,
-`internal/usecase` выполняет сценарии создания, получения и завершения поездки,
-`internal/http` принимает HTTP-запросы, а `internal/repository` работает с
-PostgreSQL. `internal/infra` содержит технические части: транзакции и
-телеметрию.
+### Требования
 
-Зависимости направлены внутрь: HTTP и репозиторий используют usecase, usecase
-использует домен, а домен не знает про транспорт, базу данных и OpenTelemetry.
-Интерфейсы лежат у потребителя зависимости: так usecase сам описывает, какие
-методы репозитория и транзакции ему нужны. Все конкретные реализации собираются
-в `cmd/trip-service/main.go`.
+- Go версии из [go.mod](go.mod) или новее.
+- Docker (запущенный daemon), `tripgoctl` из [материалов курса](https://github.com/course-go-autumn-2026/course/blob/main/homework/docs/environment.md), Make.
+- Для генерации контрактов — protoc; для линтера — golangci-lint; для демонстрации — curl, jq, grpcurl и Redpanda Console.
 
-Основные команды:
+```bash
+git clone https://github.com/TheJCN/Avito-Homework.git
+cd Avito-Homework
+make environment   # PostgreSQL, Push Service, Redpanda, observability; создаёт .env
+make migrate       # применяет миграции goose
+make run           # HTTP + gRPC + фоновые обработчики
+```
 
-```sh
-make generate
-make environment
-make migrate
-make run
+Окружение определяется [environment.toml](environment.toml). Адреса брокера, БД, Push Service и Grafana выводит `tripgoctl connect`. Если существующий кластер не совпадает с текущей конфигурацией, сначала диагностика `tripgoctl doctor`; не сбрасывайте чужие данные. При ручном подключении к отдельному учебному окружению используйте [пример конфигурации](.env.example), подставив реальные адреса.
+
+| Проверка | Команда |
+| --- | --- |
+| Liveness | `curl -fsS localhost:8080/health` |
+| Readiness (PostgreSQL) | `curl -fsS localhost:8080/ready` |
+| gRPC reflection | `grpcurl -plaintext localhost:9091 list` |
+| gRPC health | `grpcurl -plaintext -d '{"service":"tripgo.trip.v1.TripService"}' localhost:9091 grpc.health.v1.Health/Check` |
+
+### Короткое демо
+
+В отдельном терминале создайте поездку (для повторного запуска используйте новые UUID):
+
+```bash
+USER_ID=$(uuidgen | tr '[:upper:]' '[:lower:]')
+DRIVER_ID=$(uuidgen | tr '[:upper:]' '[:lower:]')
+KEY=$(uuidgen | tr '[:upper:]' '[:lower:]')
+BODY=$(jq -n --arg user "$USER_ID" --arg driver "$DRIVER_ID" \
+  '{user_id:$user,driver_id:$driver,start_point:{latitude:56.84,longitude:60.60},end_point:{latitude:56.85,longitude:60.62},price:1450}')
+TRIP_ID=$(curl -fsS -X POST localhost:8080/api/v1/trips \
+  -H 'Content-Type: application/json' -H "Idempotency-Key: $KEY" \
+  -d "$BODY" | jq -r '.id')
+curl -fsS "localhost:8080/api/v1/trips/$TRIP_ID" | jq
+# Повтор с тем же ключом и BODY возвращает ту же поездку.
+curl -fsS -X POST localhost:8080/api/v1/trips \
+  -H 'Content-Type: application/json' -H "Idempotency-Key: $KEY" -d "$BODY" | jq
+# Координаты доступны до завершения поездки.
+POSITION=$(jq -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{coordinates:{latitude:56.845,longitude:60.61},recorded_at:$at}')
+curl -fsS -X POST "localhost:8080/api/v1/trips/$TRIP_ID/positions" \
+  -H 'Content-Type: application/json' -d "$POSITION" | jq
+curl -fsS "localhost:8080/api/v1/trips/$TRIP_ID/positions" | jq
+curl -fsS -X POST "localhost:8080/api/v1/trips/$TRIP_ID/finish" | jq
+```
+
+После завершения в Redpanda Console откройте `trip.events.v1`: событие имеет ключ ID поездки и тип `trip.completed`.
+
+### API
+
+| HTTP | gRPC | Назначение |
+| --- | --- | --- |
+| POST /api/v1/trips | CreateTrip | Создать |
+| GET /api/v1/trips/{tripId} | GetTrip | Получить |
+| POST /api/v1/trips/{tripId}/finish | FinishTrip | Завершить |
+| POST /api/v1/trips/{tripId}/positions | AddPosition | Сохранить координату |
+| GET /api/v1/trips/{tripId}/positions | ListPositions | Получить маршрут |
+
+Контракты: [OpenAPI](contracts/openapi/trip-service.openapi.yaml), [Trip Service proto](contracts/proto/trip/v1/trip_service.proto), [Push Service proto](contracts/proto/push/v1/push.proto).
+
+### Kafka
+
+| Топик | Назначение | Ключ |
+| --- | --- | --- |
+| trip.events.v1 | trip.completed | trip_id |
+| trip.commands.v1 | CreateTripCommand | driver_id |
+| trip.commands.v1.dlq | Неподдающаяся обработке команда | Исходный ключ |
+
+Consumer коммитит offset только после успешной обработки, обнаружения дубля или подтверждённой публикации в DLQ. Команда и запись `processed_commands` сохраняются атомарно. Подробнее о гарантиях и ограничениях — [архитектура](docs/ARCHITECTURE.md#lr4--grpc-и-kafka).
+
+### Метрики и трейсы
+
+```bash
+make grafana-lr4
+# Если Grafana работает на другом адресе:
+make grafana-lr4 GRAFANA_URL=http://localhost:24300
+```
+
+Дашборд `/d/tripgo-lr4-observability` состоит из шести панелей: gRPC по статусам, p95 задержки, Kafka producer, время публикации, результаты обработки команд, лаг consumer group. В Jaeger доступны трейсы HTTP, SQL, gRPC и Kafka.
+
+### Проверки и генерация
+
+```bash
+make generate        # OpenAPI, protobuf, mocks
+make build
+make test            # unit + race detector + coverage
 make lint
-make test
 make test-integration
 ```
 
-HTTP-метрики, трейсы и структурированные логи экспортируются через
-OpenTelemetry. В окружение входят PostgreSQL и observability-стек с Grafana и
-Jaeger. Логи содержат `service`, `trace_id` и `span_id`, когда запрос связан с
-активным span.
+Для интеграционных тестов необходим PostgreSQL с применёнными миграциями. Для теста Kafka используйте отдельное тестовое окружение и задайте `KAFKA_INTEGRATION_BROKERS` и `KAFKA_INTEGRATION_DATABASE_URL` (иначе этот тест пропускается). Тесты создают собственные записи и топики, не запускайте их в промышленной БД.
 
-## Опрос устаревших поездок
+**Результаты итогового объединения (25.12.2026):** `make build`, `make test` (race detector), `make lint` (0 issues) прошли. На отдельном PostgreSQL 17 применены 7 миграций, последняя успешно откатилась и применилась повторно; пройдены интеграционные проверки репозитория и координат, в том числе повторное использование просроченного ключа. Kafka end-to-end проверялся в LR4; после объединения полный прогон Kafka и восстановление официального окружения не выполнялись. Генерация protobuf требует установленного protoc.
 
-Маршрут поездки сохраняется через `POST /api/v1/trips/{tripId}/positions` и
-читается через `GET /api/v1/trips/{tripId}/positions`. Фоновый опрос устроен
-так:
-
-```text
-PostgreSQL → сканер → ограниченная очередь → worker pool → Push Service
-```
-
-Сканер раз в `POSITION_CHECK_INTERVAL` выбирает активные поездки, по которым не
-было координат дольше `POSITION_STALE_AFTER`. Очередь вмещает
-`POSITION_QUEUE_SIZE` задач, одновременно Push Service вызывают
-`POSITION_WORKERS` воркеров. Каждый вызов ограничен `PUSH_REQUEST_TIMEOUT`.
-Адрес учебной gRPC-заглушки задаётся через `PUSH_GRPC_ADDR`, его заполняет
-`tripgoctl`. Клиент `PushService/SendPush` переиспользует одно соединение.
-HTTP-транспорт исходящего Push удалён; старого `PUSH_HTTP_URL` недостаточно.
-Для локальной учебной заглушки используется plaintext gRPC.
-
-Постановка неблокирующая. Если поездка уже ожидает или обрабатывается, повторная
-задача не создаётся. Если очередь заполнена, задача отбрасывается, пишется
-предупреждение и увеличивается метрика с результатом `dropped`; следующий тик
-снова обнаружит поездку. При получении координаты ожидающая задача отменяется.
-
-При остановке сервис завершает входящие HTTP- и gRPC-запросы, затем останавливает
-сканер и дорабатывает очередь в пределах `SHUTDOWN_TIMEOUT`. После этого
-закрываются соединения Push Service, PostgreSQL и экспорт телеметрии.
-
-Метрики пула имеют префиксы `tripgo.stale_checks`,
-`tripgo.position_requests` и `tripgo.positions.saved`. В Jaeger вызов Push
-Service отображается отдельным клиентским gRPC-спаном, а обработка задачи связана со спаном
-сканирования через span link.
-
-## ЛР4: gRPC и окружение
-
-Окружение из корневого `environment.toml` включает PostgreSQL, наблюдаемость, Push и Redpanda.
-Из корня выполни `make environment`, `make migrate`, затем `make run`.
-Если `tripgoctl` сообщает о несовпадении идентификатора существующего кластера, не сбрасывай
-кластер с данными старых работ до проверки `tripgoctl doctor`.
-
-HTTP остаётся на `HTTP_ADDR`, gRPC слушает `GRPC_ADDR` (в примере `:9091`).
-Для генерации установи `protoc` (на macOS: `brew install protobuf`) и запусти
-`make generate`. Версии Go-плагинов закреплены в `go.mod`.
-
-| RPC | Операция |
-| --- | --- |
-| `CreateTrip` | Создать поездку |
-| `GetTrip` | Получить поездку |
-| `FinishTrip` | Завершить поездку |
-| `AddPosition` | Добавить координаты |
-| `ListPositions` | Получить координаты; необязательные границы `from`/`to` включительны, `limit=0` без ограничения |
-
-Валидация → `INVALID_ARGUMENT`, отсутствующая поездка → `NOT_FOUND`, завершённая
-поездка → `FAILED_PRECONDITION`, занятый водитель → `ALREADY_EXISTS`, неожиданная ошибка → `INTERNAL`.
-Контракт поддерживает reflection и gRPC health check:
+Сборка контейнера (окружение брокера, БД, Push и Collector запускается отдельно):
 
 ```bash
-grpcurl -plaintext localhost:9091 list
-grpcurl -plaintext -d '{"service":"tripgo.trip.v1.TripService"}' localhost:9091 grpc.health.v1.Health/Check
+docker build -f deploy/Dockerfile -t trip-service .
 ```
 
-Исходящий Push использует неизменённый контракт курса. В логах воркера и
-метрике `rpc.client.duration` видны отдельные статусы `UNAVAILABLE`,
-`DEADLINE_EXCEEDED` и `RESOURCE_EXHAUSTED`. Kafka-обработчики настроены ниже.
+Образ на scratch, процесс не root. Для запуска контейнера укажите в env адреса зависимостей, доступные **из контейнера**, а не localhost хоста. Остановить учебное окружение с сохранением данных: `tripgoctl environment stop`.
 
-### Kafka: события, команды и DLQ
+## Документация и история лабораторных
 
-| Топик (по умолчанию) | Назначение | Ключ |
+| Работа | Назначение | Материалы |
 | --- | --- | --- |
-| trip.events.v1 | JSON-событие trip.completed | trip_id |
-| trip.commands.v1 | JSON-команда CreateTripCommand; группа trip-service | driver_id |
-| trip.commands.v1.dlq | Оригинальные ключ и тело необрабатываемой команды | Исходный ключ |
+| ЛР1 | HTTP API и PostgreSQL | [PR #1](https://github.com/TheJCN/Avito-Homework/pull/1) · [ТЗ](tasks/task1/README.md) |
+| ЛР2 | Архитектура, тесты, observability | [PR #2](https://github.com/TheJCN/Avito-Homework/pull/2) · [ТЗ](tasks/task2/README.md) |
+| ЛР3 | Координаты, очередь, worker pool | [PR #3](https://github.com/TheJCN/Avito-Homework/pull/3) · [ТЗ](tasks/task3/README.md) |
+| ЛР4 | gRPC, Kafka и DLQ | [PR #4](https://github.com/TheJCN/Avito-Homework/pull/4) · [ТЗ](tasks/task4/README.md) |
 
-Producer добавляет заголовки event_type, event_id и content-type. Consumer не
-создаёт топики. Заполните BROKER_BROKERS адресами среды; KAFKA_IO_TIMEOUT
-ограничивает отдельный запрос. Для ручной проверки используйте Redpanda Console,
-ссылку выводит tripgoctl connect. Транспорт работает без TLS в локальной учебной среде.
+- [Лабораторные работы: требования и реализация](docs/LABORATORY_WORKS.md)
+- [Эволюция архитектуры: решения, компромиссы и отказы](docs/ARCHITECTURE.md)
+- [DEVELOPMENT.md](DEVELOPMENT.md) — команды и конфигурация разработчика.
+- [EXPLAIN-ANALYZE.md](EXPLAIN-ANALYZE.md) — результаты исследования SQL-плана.
 
-Consumer обрабатывает записи каждой партиции по порядку, максимум четыре
-партиции параллельно. Обновление inbox processed_commands и создание поездки
-выполняются одной транзакцией; повторный command_id ничего не создаёт.
-Оффсет подтверждается после транзакции, распознанного дубля или подтверждённой
-публикации в DLQ. Если DLQ или коммит недоступны, оффсет не перескакивает запись:
-consumer переподключается с последнего подтверждённого оффсета. В самом обработчике
-нет повторных попыток; возможна повторная доставка от брокера, в том числе дубль DLQ
-при сбое между отправкой в DLQ и коммитом оффсета.
+## Структура репозитория
 
-К исходной записи в DLQ добавляются заголовки dlq.reason, dlq.error,
-dlq.original_topic, dlq.original_partition, dlq.original_offset и dlq.occurred_at.
-Полезная нагрузка команды не пишется в лог. Метрики показывают время публикации,
-исходы published/consumed и лаг группы. Контекст трассировки переносится через
-Kafka-заголовки W3C TraceContext.
+```text
+cmd/trip-service/       # composition root: запуск и зависимости
+contracts/              # OpenAPI и protobuf
+api/                    # сгенерированный HTTP API
+internal/domain/        # бизнес-модели и ошибки
+internal/usecase/       # общие сценарии
+internal/http/          # HTTP-адаптеры, middleware
+internal/grpc/          # gRPC-адаптер
+internal/consumer/      # обработка Kafka-команд
+internal/repository/    # PostgreSQL
+internal/worker/        # очередь и фоновый пул
+internal/gateway/       # клиент Push Service
+internal/infra/         # Kafka, транзакции, телеметрия
+internal/generated/     # protobuf-генерация
+migrations/             # goose Up/Down
+grafana/                # дашборды
+deploy/                 # Dockerfile
+tasks/                  # исходные задания четырёх ЛР
+docs/                   # документация итогового проекта
+```
 
-Завершение поездки фиксируется в PostgreSQL до публикации. При падении процесса
-между этими шагами или недоступности брокера событие может потеряться; при
-таймауте подтверждения результат публикации может быть неизвестен. HTTP/gRPC
-при этом сохраняют успешный результат завершения. Transactional outbox не входит
-в эту лабораторную.
+### Ограничения
 
-Интеграционный тест: после миграций на отдельной PostgreSQL установите
-KAFKA_INTEGRATION_BROKERS и KAFKA_INTEGRATION_DATABASE_URL для тестового окружения
-и запустите `go test -race -tags=integration ./internal/infra/kafka`.
-
-### Минимальная наблюдаемость
-
-Используется готовый стек ЛР4: сервис отправляет метрики и трейсы по OTLP в
-OpenTelemetry Collector, Prometheus собирает метрики, Grafana показывает их,
-а трейсы доступны в Jaeger. Отдельные контейнеры не нужны.
-
-1. Запусти окружение и сервис: `make environment`, `make migrate`, `make run`.
-2. Импортируй дашборд: `make grafana-lr4`. Если адрес другой, передай
-   `GRAFANA_URL=http://localhost:<порт>`; адрес показывает `tripgoctl connect`.
-3. Открой `/d/tripgo-lr4-observability` на том же адресе Grafana.
-
-Дашборд использует источник `prometheus` из официального окружения. На нём
-видны входящие и исходящие gRPC-вызовы по статусам, p95 задержки, результаты
-Kafka producer и consumer, DLQ и лаг группы. Серии появляются после вызовов
-и обработки команд: дай Collector и Prometheus собрать несколько точек.
+Окружение учебное: plaintext gRPC/Kafka, нет промышленной авторизации. Producer публикует событие **после** коммита PostgreSQL: при сбое между этими операциями событие может потеряться. Transactional outbox не реализован. Очередь запросов GPS хранится в памяти и восстанавливается повторным сканированием состояния БД, не обеспечивает exactly-once для внешнего Push. См. подробный разбор решений в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

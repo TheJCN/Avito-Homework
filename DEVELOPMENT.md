@@ -1,106 +1,34 @@
-# Разработка второй лабораторной
+# Разработка TripGo
 
-Рабочая ветка: `lr2`. Все команды выполняются из корня репозитория
-`Avito-Homework`.
+Актуальное окружение и быстрый старт описаны в [README.md](README.md).
+Все команды выполняются из корня проекта в ветке main.
 
-## Архитектура
+## Инструменты
 
-Код разделён на простые слои:
+Go версии из go.mod, Docker, tripgoctl, Make; для генерации — protoc, для линта — golangci-lint. Go-генераторы закреплены в go.mod. Сгенерированные типы вручную не редактируются.
 
-- `internal/domain/trip` — модель поездки, статусы и бизнес-правила;
-- `internal/usecase/trip` — сценарии создания, получения и завершения поездки;
-- `internal/http` — HTTP-обработчики, маршрутизация и middleware;
-- `internal/repository/trip` — работа с PostgreSQL;
-- `internal/infra` — транзакции и OpenTelemetry;
-- `cmd/trip-service` — сборка зависимостей и запуск приложения.
-
-Интерфейсы объявлены рядом с кодом, который их использует. Конкретные
-реализации соединяются только в `cmd/trip-service/main.go`.
-
-## Генерация и проверки
-
-Нужна версия Go из `go.mod` или новее. Дополнительная установка генераторов не
-требуется: они закреплены в зависимостях проекта.
-
-```sh
-make generate
-make build
-make lint
-make test
-```
-
-`make generate` обновляет `api/api.gen.go` из OpenAPI-контракта и запускает все
-директивы `go:generate`, включая генерацию моков `gomock`. Сгенерированные
-файлы вручную не редактируются.
-
-`make test` запускает unit-тесты с race detector и покрытием. Интеграционные
-тесты PostgreSQL запускаются отдельно:
-
-```sh
-make test-integration
-```
-
-## Окружение и запуск
-
-Нужны Docker Desktop и `tripgoctl`, доступный через `PATH`.
-
-```sh
+```bash
 make environment
 make migrate
 make run
 ```
 
-`make environment` запускает PostgreSQL и observability-стек и создаёт `.env`.
-`make migrate` применяет миграции goose. `make run` собирает и запускает сервис.
-
-Проверки доступности:
-
-- `GET /health` — процесс сервиса работает;
-- `GET /ready` — сервис может обратиться к PostgreSQL.
-
-Для остановки окружения с сохранением данных используется команда:
-
-```sh
-tripgoctl environment stop
-```
+`make generate` генерирует HTTP из OpenAPI, protobuf для gRPC и моки. `make build` собирает все пакеты, `make test` выполняет unit-тесты с race detector и покрытием, `make lint` проверяет стиль, `make test-integration` проверяет реальные PostgreSQL и брокер (Kafka-тест требует отдельных env переменных, см. README).
 
 ## Конфигурация
 
-Основные переменные находятся в `.env.example`:
+[.env.example](.env.example) содержит безопасные локальные примеры. Используйте адреса из tripgoctl connect. Не коммитьте .env, .tripgo и IDE-данные.
 
-- `HTTP_ADDR`, `LOG_LEVEL` — HTTP-адрес и уровень логирования;
-- `HTTP_*_TIMEOUT`, `SHUTDOWN_TIMEOUT` — таймауты сервера;
-- `DATABASE_URL` — адрес PostgreSQL;
-- `DATABASE_MAX_CONNS`, `DATABASE_MIN_CONNS` — размер пула;
-- `DATABASE_CONNECT_TIMEOUT`, `DATABASE_QUERY_TIMEOUT` — таймауты БД;
-- `DATABASE_MAX_CONN_LIFETIME` — время жизни соединения;
-- `OTEL_SERVICE_NAME` — имя сервиса в телеметрии;
-- `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL` — адрес и
-  протокол OTLP;
-- `OTEL_TRACES_SAMPLER` — режим семплирования трейсов.
+| Группа | Переменные |
+| --- | --- |
+| API | HTTP_ADDR, GRPC_ADDR, HTTP_*_TIMEOUT, SHUTDOWN_TIMEOUT, LOG_LEVEL |
+| PostgreSQL | DATABASE_URL, DATABASE_MAX_CONNS, DATABASE_MIN_CONNS, DATABASE_CONNECT_TIMEOUT, DATABASE_QUERY_TIMEOUT, DATABASE_MAX_CONN_LIFETIME |
+| Idempotency | IDEMPOTENCY_KEY_TTL (по умолчанию 24h) |
+| GPS | POSITION_STALE_AFTER, POSITION_CHECK_INTERVAL, POSITION_WORKERS, POSITION_QUEUE_SIZE |
+| Push | PUSH_GRPC_ADDR, PUSH_REQUEST_TIMEOUT |
+| Kafka | BROKER_BROKERS, TRIP_EVENTS_TOPIC, TRIP_COMMANDS_TOPIC, TRIP_COMMANDS_DLQ_TOPIC, CONSUMER_GROUP, KAFKA_IO_TIMEOUT |
+| OTel | OTEL_SERVICE_NAME, OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_EXPORTER_OTLP_PROTOCOL, OTEL_TRACES_SAMPLER |
 
-Секреты и локальный `.env` в репозиторий не добавляются.
+`make migrate-down` откатывает последнюю миграцию; выполнять только на своей тестовой базе. Остановка окружения: `tripgoctl environment stop`, не сбрасывайте существующий кластер без резервной копии и необходимости.
 
-## Observability
-
-Сервис экспортирует:
-
-- HTTP duration и active requests;
-- бизнес-счётчики созданных и завершённых поездок;
-- HTTP- и PostgreSQL-трейсы;
-- JSON-логи с полем `service` и корреляцией через `trace_id` и `span_id`.
-
-Метрики смотрятся в Grafana, трейсы — в Jaeger. Для проверки нужно выполнить
-несколько HTTP-запросов, открыть соответствующий trace в Jaeger и убедиться,
-что его идентификатор совпадает с `trace_id` в логах.
-
-## Миграции
-
-```sh
-make migrate
-make migrate-down
-```
-
-Создание поездки и запись истории статуса выполняются в одной транзакции.
-Ошибка или panic откатывают транзакцию. Идемпотентность создания хранится в
-PostgreSQL и сохраняет поведение повторного запроса с тем же ключом и телом.
+Подробнее: [четыре лабораторные](docs/LABORATORY_WORKS.md), [архитектура, отказы и компромиссы](docs/ARCHITECTURE.md).
